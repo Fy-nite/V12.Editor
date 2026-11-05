@@ -4,7 +4,7 @@ using V12.Core.Core.Interfaces;
 namespace V12.Editor
 {
     /// <summary>Tags a transient gizmo part with the canonical handle id it
-    /// belongs to (see <c>V12.Core.UI.TransformGizmo</c>: 0/1/2 = axis,
+    /// belongs to (see <c>V12.Editor.TransformGizmo</c>: 0/1/2 = axis,
     /// <c>CenterHandle</c> = uniform centre). Lets any host map a picked
     /// element back to its handle without a side table.</summary>
     public class GizmoHandleComponent : ComponentBase

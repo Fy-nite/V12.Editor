@@ -11,12 +11,12 @@ using V12.Components;
 namespace V12.Editor
 {
     /// <summary>
-    /// Studio viewport interaction: a Unity-style scene-view camera (fly / pan /
+    /// Editor viewport interaction: a Unity-style scene-view camera (fly / pan /
     /// orbit / dolly), object picking via the engine scene query, and the
     /// translation gizmo, plus the in-app file dialog behind
     /// <see cref="IViewportInteraction.ShowFileDialog"/>.
     ///
-    /// This is editor code — it lives in Studio.Core, not the V12 engine. It talks
+    /// This is editor code. It lives in V12.Editor, not the V12 engine. It talks
     /// to the host renderer only through three renderer-agnostic contracts:
     /// <see cref="IViewportRegistry"/> (viewport rects + camera matrices),
     /// <see cref="IInputSource"/> (raw per-frame input) and the optional
@@ -120,7 +120,7 @@ namespace V12.Editor
 
         private readonly List<TransformGizmo.GizmoHandleSpec> _specScratch = new();
 
-        // Transient gizmo entities, shared with nova's SceneGizmo: one
+        // Transient gizmo entities: one
         // "_EditorGizmo" root per target world with a child element per handle
         // mesh. They render and pick through the normal pipeline; the transient
         // marker keeps them out of saves and network sync.
