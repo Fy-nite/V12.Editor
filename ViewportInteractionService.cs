@@ -555,12 +555,20 @@ namespace V12.Editor
         /// never picked.</summary>
         private IWorldElement? Pick(long vpId, Vector2 mouse)
         {
-            if (!TryUnproject(vpId, mouse, out var ro, out var rd))
+            if (!TryUnproject(vpId, mouse, out var ro, out var rd) ||
+                !TryFindViewport(vpId, out var viewport))
             {
                 Console.WriteLine($"[Viewport] pick vp={vpId}: ray failed");
                 return null;
             }
-            var hit = SceneQuery.Raycast(_root, vpId, ro, rd, exclude: el => _directDriven.Contains(el));
+            var hit = SceneQuery.Raycast(
+                _root,
+                viewport.WorldId,
+                viewport.LayerMask,
+                viewport.ViewId,
+                ro,
+                rd,
+                exclude: el => _directDriven.Contains(el));
             Console.WriteLine($"[Viewport] pick vp={vpId} at ({mouse.X},{mouse.Y}) -> {hit?.Element.Name ?? "(none)"}{(hit != null ? $" dist={hit.Value.Distance:F2}" : "")}");
             return hit?.Element;
         }
