@@ -8,9 +8,29 @@ This package is the math layered on top of a dumb viewport:
 - `SceneQuery` returns the engine element the ray hits
 - the editor turns that hit into selection, gizmo drag, or orbit input
 - hotkeys come from the engine input/action system
+- the gizmo tree is stamped with the scene (editor-camera) view's id via
+  `RenderFilterComponent.ViewId` and sized from that camera only, so a
+  side-by-side game view never draws it and its scale never follows the
+  wrong camera
 
 It does not render, does not own a backend, and does not belong in the engine
 assembly. A game never needs this package.
+
+## Controller input
+
+- `InputActionMap` in `V12-Engine` now binds pad buttons and axes per device.
+- `EditorControllerInput` owns the editor-wide pad gestures: click the left
+  stick to toggle the analog camera, press `Y` to cycle the gizmo mode, and
+  `X` to frame the selection. It raises requests for host menus to handle the
+  rest.
+- `IEditorControllerCamera` is implemented by `ViewportInteractionService`, so
+  any editor host can feed the same analog camera without synthesising mouse
+  events. `EditorControllerInput.ToggleCameraMode()` lets a radial menu or
+  toolbar drive the same switch.
+- The router reads `InputService.GetPadStates()`, so a host with two pads can
+  select one device instead of merging both sticks.
+- The reusable radial menu itself lives in `V12.Basic.UI`, not here, so games
+  can use the same wheel with their own items.
 
 ## Relationship to the other repos
 

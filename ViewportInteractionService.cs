@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using V12.Core;
+using V12.Core.Diagnostics;
 using V12.Core.Core.Interfaces;
 using V12.Core.Input;
 using V12.Core.Interfaces.Renderer;
@@ -38,7 +39,7 @@ namespace V12.Editor
     /// Runs as an <see cref="IGameService"/> so it ticks on the game thread inside
     /// <c>GameRoot.Update</c>.
     /// </summary>
-    public sealed class ViewportInteractionService : IViewportInteraction, IGameService
+    public sealed class ViewportInteractionService : IViewportInteraction, IEditorControllerCamera, IGameService
     {
         private const float DegreesPerPixel = 0.25f;
         private const float MinPitchDeg = -89f;
@@ -106,17 +107,26 @@ namespace V12.Editor
         private Vector3 _dragStartScale = Vector3.One;
         private float _dragRefLen = 1f;
 
-        // Control-held gizmo snapping. Unity-style defaults: 1 m move, 15°
+        // Control-held gizmo snapping. Unity-style defaults: 1 m move, 15Â°
         // rotate, 0.1 scale, so a snapped gesture lands on readable values.
-        private const float SnapMoveMeters = 1f;
-        private const float SnapRotateDegrees = 15f;
-        private const float SnapScale = 0.1f;
+        public float SnapMoveMeters { get; set; } = 1f;
+        public float SnapRotateDegrees { get; set; } = 15f;
+        public float SnapScale { get; set; } = 0.1f;
+
+        // Controller camera. The input layer toggles Enabled; the viewport polls
+        // the same pad state so look and fly stay analog without synthesising
+        // mouse events.
+        public bool Enabled { get; set; }
+        public int Device { get; set; } = -1;
+        public float LookDegreesPerSecond { get; set; } = 160f;
+        public float MoveSpeed { get; set; }
+        public float Deadzone { get; set; } = 0.15f;
 
         private static float SnapTo(float value, float step)
             => step <= 0f ? value : MathF.Round(value / step) * step;
 
-        private static float SnapToggle(float value, bool snap)
-            => snap ? SnapTo(value, SnapScale) : value;
+        private static float SnapToggle(float value, bool snap, float step)
+            => snap ? SnapTo(value, step) : value;
 
         private readonly List<TransformGizmo.GizmoHandleSpec> _specScratch = new();
 
@@ -159,6 +169,13 @@ namespace V12.Editor
             if (_editorCam == null) return;
             _directDriven.Add(_editorCam);
 
+            long sceneViewId = ResolveSceneViewportId();
+            if (sceneViewId != 0)
+            {
+                _gizmo.ViewId = sceneViewId;
+                _gizmoViewportId = sceneViewId;
+            }
+
             var w = _editorCam.WorldTransform;
             var pos = new Vector3(w.M41, w.M42, w.M43);
             var fwd = new Vector3(-w.M31, -w.M32, -w.M33);
@@ -171,6 +188,23 @@ namespace V12.Editor
             _pivot = pos + fwd * DefaultOrbitDist;
             _orbitRadius = DefaultOrbitDist;
             _cameraWorldDirty = true;
+        }
+
+        /// <summary>The viewport currently showing the editor camera (the gizmo's
+        /// home view), or 0 when unresolved.</summary>
+        private long ResolveSceneViewportId()
+        {
+            if (_editorCam == null) return 0;
+            foreach (var v in _registry.Viewports)
+                if (v.CameraElementId == _editorCam.Id) return v.Id;
+            return 0;
+        }
+
+        private bool IsSceneViewport(long vpId)
+        {
+            if (_editorCam == null) return true;
+            long sceneId = ResolveSceneViewportId();
+            return sceneId == 0 || vpId == sceneId;
         }
 
         /// <summary>Show the gizmo around <paramref name="el"/> (null hides it).
@@ -198,13 +232,35 @@ namespace V12.Editor
             if (mode != GizmoMode.Translate) _dragAxis = -1;
         }
 
+        public void FrameSelection()
+        {
+            if (_gizmoTarget == null) return;
+
+            var world = _gizmoTarget.WorldTransform;
+            var centre = new Vector3(world.M41, world.M42, world.M43);
+            float radius = 1f;
+            if (_gizmoTarget.GetComponent<MeshComponent>() is { } mesh)
+            {
+                radius = MathF.Max(0.01f,
+                    MathF.Max(mesh.Width, MathF.Max(mesh.Height, mesh.Depth)) * 0.5f);
+            }
+
+            float distance = MathF.Max(1.5f, radius * 4f);
+            _pivot = centre;
+            _pos = centre - LookDir() * distance;
+            _orbitRadius = distance;
+            _cameraWorldDirty = true;
+        }
+
         public void ShowFileDialog(bool save, string title, string initialPath, Action<string?> onComplete)
             => FileDialogHandler?.Invoke(save, title, initialPath, onComplete);
 
-        // ── Per-frame ─────────────────────────────────────────────────────
+        // â”€â”€ Per-frame â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
         private void Tick(float dt)
         {
+            using var _zone = V12Profiler.BeginZone("Editor.Viewport.Tick", V12Profiler.Colors.Editor);
+
             TickInput(dt);
 
             // Keep the camera responsive during a gesture without producing a full
@@ -216,6 +272,16 @@ namespace V12.Editor
 
             // Keep the transient gizmo entities on the target (constant screen size
             // while dollying). Runs after the camera so sizing is exact.
+            if (_gizmo.ViewId == 0)
+            {
+                long sceneViewId = ResolveSceneViewportId();
+                if (sceneViewId != 0)
+                {
+                    _gizmo.ViewId = sceneViewId;
+                    _gizmoViewportId = sceneViewId;
+                }
+            }
+
             var target = _gizmoTarget;
             if (target != null)
             {
@@ -249,14 +315,27 @@ namespace V12.Editor
                 return;
             }
 
+            // A focused UI text field owns the keyboard. Without this, typing a
+            // search term fires the viewport's T/R/S gizmo shortcuts.
+            if (_input is V12.Core.Input.InputService inputService && inputService.UiCapturesKeyboard)
+            {
+                _orbiting = _looking = _panning = false;
+                _dragAxis = -1;
+                FinishInput(s, keys);
+                return;
+            }
+
             if (_editorCam == null || !s.WindowActive || s.MouseLocked)
             {
-                if (s.LeftDown && !_prevLeftDown)
-                    Console.WriteLine($"[Viewport] click dropped by guard: cam={_editorCam != null} active={s.WindowActive} lockMouse={s.MouseLocked}");
                 _orbiting = _looking = _panning = false;
                 FinishInput(s, keys);
                 return;
             }
+
+            // Pad camera is opt-in. The controller input layer toggles it when
+            // the user enters camera mode; it does not fight the mouse path.
+            if (Enabled)
+                ApplyGamepadCamera(dt);
 
             if (!_wheelInit) { _wheelInit = true; _lastWheel = s.Wheel; }
 
@@ -264,7 +343,7 @@ namespace V12.Editor
             var hit = ViewportMath.FindViewportAt(vps, s.MousePosition);
             bool inViewport = hit.HasValue;
             long vpId = hit?.Id ?? 0;
-            if (inViewport && _dragAxis < 0) _gizmoViewportId = vpId;
+            if (inViewport && _dragAxis < 0 && IsSceneViewport(vpId)) _gizmoViewportId = vpId;
 
             bool alt = KeyDown(keys, InputKeys.Alt);
             bool shift = KeyDown(keys, InputKeys.Shift);
@@ -282,7 +361,7 @@ namespace V12.Editor
                 else if (KeyPressedNow(keys, InputKeys.S)) SetGizmoMode(GizmoMode.Scale);
             }
 
-            // ── RMB: fly-look ────────────────────────────────────────────
+            // â”€â”€ RMB: fly-look â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
             bool rmb = s.RightDown;
             if (rmb && !_looking)
             {
@@ -299,7 +378,7 @@ namespace V12.Editor
                 _prevMouse = s.MousePosition;
                 if (dx != 0 || dy != 0)
                 {
-                    // Drag right → look right; drag down → look down (FPS/Unity
+                    // Drag right â†’ look right; drag down â†’ look down (FPS/Unity
                     // non-inverted). Yaw matches the orbit convention; pitch is the
                     // FPS sign so RMB-look feels like a first-person camera.
                     _yawDeg += dx * DegreesPerPixel;
@@ -309,7 +388,7 @@ namespace V12.Editor
                 FlyMove(keys, shift, dt);
             }
 
-            // ── MMB: pan ─────────────────────────────────────────────────
+            // â”€â”€ MMB: pan â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
             bool mmb = s.MiddleDown;
             if (mmb && !_panning)
             {
@@ -330,8 +409,8 @@ namespace V12.Editor
                     var right = Vector3.Normalize(Vector3.Cross(look, Vector3.UnitY));
                     var up = Vector3.Normalize(Vector3.Cross(right, look));
                     float scale = MathF.Max(0.5f, Vector3.Distance(_pos, _pivot)) * PanScalePerDist;
-                    // Drag right → scene follows cursor (camera moves left); drag
-                    // down → scene follows down (camera moves up).
+                    // Drag right â†’ scene follows cursor (camera moves left); drag
+                    // down â†’ scene follows down (camera moves up).
                     var delta = (-right * dx + up * dy) * scale;
                     _pos += delta;
                     _pivot += delta;
@@ -339,7 +418,7 @@ namespace V12.Editor
                 }
             }
 
-            // ── Wheel: fly-speed while looking, else dolly ───────────────
+            // â”€â”€ Wheel: fly-speed while looking, else dolly â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
             int wheelDelta = s.Wheel - _lastWheel;
             _lastWheel = s.Wheel;
             if (wheelDelta != 0 && (inViewport || _orbiting || _looking || _panning))
@@ -358,7 +437,7 @@ namespace V12.Editor
                 _cameraWorldDirty = true;
             }
 
-            // ── LMB: Alt+orbit, else gizmo grab / pick ───────────────────
+            // â”€â”€ LMB: Alt+orbit, else gizmo grab / pick â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
             bool leftDown = s.LeftDown;
             bool leftPressed = leftDown && !_prevLeftDown;
             if (!leftDown && _orbiting)
@@ -370,6 +449,8 @@ namespace V12.Editor
                 _dragAxis = -1;
                 if (_gizmoTarget != null) ReleaseDirect(_gizmoTarget);
             }
+
+            if (leftPressed)
 
             if (leftPressed && inViewport && !_looking && !_panning)
             {
@@ -384,14 +465,9 @@ namespace V12.Editor
                     }
                     _orbitRadius = MathF.Max(0.25f, Vector3.Distance(_pos, _pivot));
                 }
-                else if (_gizmoTarget != null && TryGrabAxis(vpId, s.MousePosition))
-                {
-                    Console.WriteLine($"[Viewport] grabbed handle {_dragAxis} of '{_gizmoTarget.Name}' vp={vpId}");
-                }
-                else
+                else if (_gizmoTarget == null || !IsSceneViewport(vpId) || !TryGrabAxis(vpId, s.MousePosition))
                 {
                     var el = Pick(vpId, s.MousePosition);
-                    Console.WriteLine($"[Viewport] press vp={vpId} at ({s.MousePosition.X},{s.MousePosition.Y}) target='{el?.Name ?? "(none)"}'");
                     _selectHandler?.Invoke(el);
                     SetGizmoTarget(el);
                 }
@@ -425,6 +501,70 @@ namespace V12.Editor
             _prevKeys = keys;
         }
 
+        /// <summary>
+        /// Analog camera from the active pad. Look uses the right stick, fly uses
+        /// the left stick, and the triggers move up and down. The controller
+        /// input layer owns the mode switch; this method only consumes state.
+        /// </summary>
+        private void ApplyGamepadCamera(float dt)
+        {
+            if (_input is not V12.Core.Input.InputService input)
+                return;
+
+            var pads = input.GetPadStates();
+            PadInputState? pad = null;
+            if (Device >= 0)
+            {
+                foreach (var candidate in pads)
+                {
+                    if (candidate.Device != Device) continue;
+                    pad = candidate;
+                    break;
+                }
+            }
+
+            if (pad == null && Device < 0 && pads.Count > 0)
+                pad = pads[0];
+            if (pad == null)
+                return;
+
+            float deadzone = MathF.Max(0.01f, Deadzone);
+            float lookX = ApplyDeadzone(pad.GetAxis(GamepadAxis.RightX), deadzone);
+            float lookY = ApplyDeadzone(pad.GetAxis(GamepadAxis.RightY), deadzone);
+            if (lookX != 0f || lookY != 0f)
+            {
+                float step = LookDegreesPerSecond * Math.Clamp(dt, 0f, 0.1f);
+                _yawDeg += lookX * step;
+                _pitchDeg = Math.Clamp(_pitchDeg - lookY * step, MinPitchDeg, MaxPitchDeg);
+                _cameraWorldDirty = true;
+            }
+
+            float moveX = ApplyDeadzone(pad.GetAxis(GamepadAxis.LeftX), deadzone);
+            float moveY = ApplyDeadzone(pad.GetAxis(GamepadAxis.LeftY), deadzone);
+            float up = ApplyDeadzone(
+                pad.GetAxis(GamepadAxis.TriggerRight) - pad.GetAxis(GamepadAxis.TriggerLeft),
+                deadzone);
+
+            var look = LookDir();
+            var right = Vector3.Cross(look, Vector3.UnitY);
+            if (right.LengthSquared() < 1e-8f) right = Vector3.UnitX;
+            right = Vector3.Normalize(right);
+
+            var move = look * (-moveY) + right * moveX + Vector3.UnitY * up;
+            if (move.LengthSquared() < 1e-8f)
+                return;
+
+            move = Vector3.Normalize(move);
+            float speed = (MoveSpeed > 0f ? MoveSpeed : _flySpeed) * Math.Clamp(dt, 0f, 0.1f);
+            var delta = move * speed;
+            _pos += delta;
+            _pivot += delta;
+            _cameraWorldDirty = true;
+        }
+
+        private static float ApplyDeadzone(float value, float deadzone)
+            => MathF.Abs(value) < deadzone ? 0f : value;
+
         private static readonly HashSet<int> EmptyKeys = new();
 
         /// <summary>Key currently down (held).</summary>
@@ -434,7 +574,7 @@ namespace V12.Editor
         private bool KeyPressedNow(HashSet<int> keys, int key)
             => keys.Contains(key) && (_prevKeys == null || !_prevKeys.Contains(key));
 
-        // ── Camera pose ───────────────────────────────────────────────────
+        // â”€â”€ Camera pose â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
         /// <summary>Unit look direction from the current yaw/pitch.</summary>
         private Vector3 LookDir()
@@ -476,7 +616,7 @@ namespace V12.Editor
             var dir = LookDir();
             var pos = _pos;
 
-            // Camera looks along +dir with up ≈ +Y: build the rotation from an
+            // Camera looks along +dir with up â‰ˆ +Y: build the rotation from an
             // orthonormal basis (matches BuildViewProjection's -Z-forward read).
             var fwd = Vector3.Normalize(dir);
             var right = Vector3.Cross(fwd, Vector3.UnitY);
@@ -547,10 +687,10 @@ namespace V12.Editor
             _gizmoRootDriven = null;
         }
 
-        // ── Picking ───────────────────────────────────────────────────────
+        // â”€â”€ Picking â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
         /// <summary>Cast a ray through the mouse and return the nearest owning
-        /// element, or null for empty space (null → the editor deselects). Uses the
+        /// element, or null for empty space (null â†’ the editor deselects). Uses the
         /// engine scene query; gizmo (transient) and directly-driven elements are
         /// never picked.</summary>
         private IWorldElement? Pick(long vpId, Vector2 mouse)
@@ -558,7 +698,6 @@ namespace V12.Editor
             if (!TryUnproject(vpId, mouse, out var ro, out var rd) ||
                 !TryFindViewport(vpId, out var viewport))
             {
-                Console.WriteLine($"[Viewport] pick vp={vpId}: ray failed");
                 return null;
             }
             var hit = SceneQuery.Raycast(
@@ -569,11 +708,10 @@ namespace V12.Editor
                 ro,
                 rd,
                 exclude: el => _directDriven.Contains(el));
-            Console.WriteLine($"[Viewport] pick vp={vpId} at ({mouse.X},{mouse.Y}) -> {hit?.Element.Name ?? "(none)"}{(hit != null ? $" dist={hit.Value.Distance:F2}" : "")}");
             return hit?.Element;
         }
 
-        // ── Registry lookups ──────────────────────────────────────────────
+        // â”€â”€ Registry lookups â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
         private bool TryFindViewport(long id, out ViewportInfo vp)
         {
@@ -604,7 +742,7 @@ namespace V12.Editor
             return false;
         }
 
-        // ── Gizmo: sizing + grab + drag ───────────────────────────────────
+        // â”€â”€ Gizmo: sizing + grab + drag â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
         /// <summary>Gizmo pivot (target world position) and constant-screen size
         /// from the editor camera. False when there is no target or no camera yet.</summary>
@@ -621,7 +759,7 @@ namespace V12.Editor
             return ViewportMath.TryGetScreenSize(vp, origin, TransformGizmo.ScreenFraction, out size);
         }
 
-        /// <summary>Analytic test of the gizmo handles — ray against the canonical
+        /// <summary>Analytic test of the gizmo handles â€” ray against the canonical
         /// fat pick shapes; on a hit, pins the drag state and returns true (caller
         /// skips world picking). The visual mesh is never raycast: what you see is
         /// what you can drag.</summary>
@@ -650,7 +788,7 @@ namespace V12.Editor
             if (_mode == GizmoMode.Rotate)
             {
                 // Rotation works in the plane through the pivot whose normal is the
-                // grabbed axis — not the camera-facing drag plane.
+                // grabbed axis â€” not the camera-facing drag plane.
                 _dragStartHit = RayAxisPlaneHit(origin, TransformGizmo.AxisDirs[bestHandle], ro, rd);
             }
             else
@@ -662,7 +800,7 @@ namespace V12.Editor
 
             if (_mode == GizmoMode.Scale)
             {
-                // Rendering scales a mesh via Width×ScaleComponent and ignores
+                // Rendering scales a mesh via WidthÃ—ScaleComponent and ignores
                 // Element.LocalTransform.Scale, so the gizmo must drive the
                 // ScaleComponent (created on first scale drag).
                 var sc = _gizmoTarget.GetComponent<ScaleComponent>();
@@ -688,7 +826,7 @@ namespace V12.Editor
 
             if (_mode == GizmoMode.Scale && _dragAxis == TransformGizmo.CenterHandle)
             {
-                // Centre cube → uniform scale. Anchor-style ratio along the look
+                // Centre cube â†’ uniform scale. Anchor-style ratio along the look
                 // direction: factor = current/start signed distance from the pivot.
                 var hit = RayAxisHit(ro, rd, _dragStartPos, camFwd);
                 float d0 = Vector3.Dot(_dragStartHit - _dragStartPos, camFwd);
@@ -725,7 +863,7 @@ namespace V12.Editor
                 var hit = RayAxisPlaneHit(_dragStartPos, axis, ro, rd);
 
                 // Signed angle around the axis from the pinned start hit:
-                // u = start direction (⊥ axis), v = axis × u.
+                // u = start direction (âŠ¥ axis), v = axis Ã— u.
                 var u = _dragStartHit - _dragStartPos;
                 u -= axis * Vector3.Dot(u, axis);
                 if (u.LengthSquared() < 1e-10f) return;
@@ -758,9 +896,9 @@ namespace V12.Editor
                     _gizmoTarget.AddComponent(sc);
                 }
                 float sx = _dragStartScale.X, sy = _dragStartScale.Y, sz = _dragStartScale.Z;
-                if (_dragAxis == 0) sx = SnapToggle(_dragStartScale.X * factor, snap);
-                else if (_dragAxis == 1) sy = SnapToggle(_dragStartScale.Y * factor, snap);
-                else sz = SnapToggle(_dragStartScale.Z * factor, snap);
+                if (_dragAxis == 0) sx = SnapToggle(_dragStartScale.X * factor, snap, SnapScale);
+                else if (_dragAxis == 1) sy = SnapToggle(_dragStartScale.Y * factor, snap, SnapScale);
+                else sz = SnapToggle(_dragStartScale.Z * factor, snap, SnapScale);
                 sc.ScaleX = sx;
                 sc.ScaleY = sy;
                 sc.ScaleZ = sz;
@@ -769,10 +907,18 @@ namespace V12.Editor
             {
                 var hit = RayAxisHit(ro, rd, _dragStartPos, camFwd);
                 float delta = Vector3.Dot(hit - _dragStartHit, axis);
-                // Control snaps translation to whole-metre steps from the grab
-                // point, matching the inspector's 1 m scrub increment.
-                if (snap) delta = SnapTo(delta, SnapMoveMeters);
-                SetElementWorldPosition(_gizmoTarget, _dragStartPos + axis * delta);
+                var next = _dragStartPos + axis * delta;
+
+                // Control snaps the world position along the dragged axis, not
+                // the gesture delta, so the inspector lands on readable values
+                // (1.0, 2.0, …) regardless of where the drag started.
+                if (snap)
+                {
+                    float along = Vector3.Dot(next, axis);
+                    next += axis * (SnapTo(along, SnapMoveMeters) - along);
+                }
+
+                SetElementWorldPosition(_gizmoTarget, next);
             }
         }
 
@@ -823,7 +969,7 @@ namespace V12.Editor
         }
 
         /// <summary>Intersect the ray with the plane through <paramref name="point"/>
-        /// perpendicular to the camera forward — the classic drag plane.</summary>
+        /// perpendicular to the camera forward â€” the classic drag plane.</summary>
         private static Vector3 RayAxisHit(Vector3 origin, Vector3 dir, Vector3 point, Vector3 fwd)
         {
             float denom = Vector3.Dot(dir, fwd);
@@ -833,7 +979,7 @@ namespace V12.Editor
         }
 
         /// <summary>Intersect the ray with the plane through <paramref name="point"/>
-        /// whose normal is <paramref name="axis"/> — the rotation plane for a ring
+        /// whose normal is <paramref name="axis"/> â€” the rotation plane for a ring
         /// drag.</summary>
         private static Vector3 RayAxisPlaneHit(Vector3 point, Vector3 axis, Vector3 origin, Vector3 dir)
         {

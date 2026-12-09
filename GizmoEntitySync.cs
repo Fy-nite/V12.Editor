@@ -49,6 +49,14 @@ namespace V12.Editor
         /// <summary>Specs from the last sync (for analytic hit tests).</summary>
         public IReadOnlyList<TransformGizmo.GizmoHandleSpec> Specs => _specs;
 
+        /// <summary>Restrict the tree to one view (0 renders in every view).
+        /// Stamped on each part's RenderFilterComponent at build time, so the
+        /// gizmo draws only in that view — sized for that view's camera —
+        /// instead of replicating at the same world size into every viewport.</summary>
+        public long ViewId { get; set; }
+
+        private long _builtViewId;
+
         /// <summary>Direct-drive view of the gizmo ROOT: the whole tree scales
         /// from this one node (position + uniform scale). Hosts that write node
         /// transforms themselves to skip snapshot interpolation drive THIS
@@ -93,7 +101,8 @@ namespace V12.Editor
                 || !ReferenceEquals(_gizmoWorld, world)
                 || !world.Root.Contains(_gizmoRoot)
                 || !ReferenceEquals(_builtTarget, target)
-                || _builtMode != mode;
+                || _builtMode != mode
+                || _builtViewId != ViewId;
             if (needRebuild)
             {
                 Rebuild(world, target, mode, origin, size);
@@ -195,6 +204,7 @@ namespace V12.Editor
             _lastSize = size;
             _builtTarget = target;
             _builtMode = mode;
+            _builtViewId = ViewId;
             ApplyRootTransform();
 
             // Re-derive pick specs at the real placement for hit tests.
@@ -209,6 +219,8 @@ namespace V12.Editor
             var el = new Element($"GizmoHandle_{spec.HandleId}");
             var mesh = CreatePartMesh(placement);
             el.AddComponent(mesh);
+            if (ViewId != 0)
+                el.AddComponent(new RenderFilterComponent { ViewId = ViewId });
             var col = spec.Color;
             el.AddComponent(new MaterialComponent(col.R / 255f, col.G / 255f, col.B / 255f,
                 col.A / 255f, 0f, 1f, unlit: true, noDepthTest: true));

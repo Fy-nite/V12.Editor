@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using DrawingColor = System.Drawing.Color;
+using V12.Core.Diagnostics;
 
 namespace V12.Editor
 {
@@ -199,6 +200,8 @@ namespace V12.Editor
         public static void Build(GizmoMode mode, Vector3 origin, float size,
             Vector3 cameraForward, List<Segment> into)
         {
+            using var _zone = V12Profiler.BeginZone("Editor.Gizmo.Build", V12Profiler.Colors.Editor);
+
             into.Clear();
             if (size <= 0f) return;
 

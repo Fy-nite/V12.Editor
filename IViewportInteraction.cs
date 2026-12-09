@@ -29,6 +29,23 @@ namespace V12.Editor
         /// scale). Rebuilds the gizmo handles around the current target.</summary>
         void SetGizmoMode(GizmoMode mode);
 
+        /// <summary>Frame the current gizmo/selection target while keeping the
+        /// current look direction.</summary>
+        void FrameSelection();
+
+        /// <summary>True while a screen-space modal owns input. The viewport
+        /// ignores picking, camera and gizmo gestures until it returns false.</summary>
+        Func<bool>? IsModalOpen { get; set; }
+
+        /// <summary>Ctrl-held translate snapping, in metres along the axis.</summary>
+        float SnapMoveMeters { get; set; }
+
+        /// <summary>Ctrl-held rotate snapping, in degrees.</summary>
+        float SnapRotateDegrees { get; set; }
+
+        /// <summary>Ctrl-held scale snapping, as a scale increment.</summary>
+        float SnapScale { get; set; }
+
         /// <summary>
         /// Open a host file dialog (Save or Open mode). Returns immediately;
         /// <paramref name="onComplete"/> is invoked on the main thread with the
